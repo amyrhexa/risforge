@@ -1,102 +1,233 @@
-<h1 align="center">risforge</h1>
+# RisForge
 
-<p align="center">
-  <strong>Clean, deduplicate, and enrich RIS bibliographic files for systematic reviews.</strong>
-</p>
+**RisForge** is an open-source cross-platform desktop application and Python library for managing bibliographic references and systematic-review citation workflows.
 
-`risforge` transforms messy, overlapping `.ris` exports from Scopus, PubMed, Web of Science, or EndNote into a single, clean, and metadata-rich file ready for screening.
-<p align="center">
-  <img src="docs/Screenshot.png" alt="RisForge GUI Screenshot">
-</p>
-
-## How it works
-
-| Stage | What it does | What it doesn't do |
-| :--- | :--- | :--- |
-| **Merge** | Combines multiple `.ris` files into one. | Decide if records are duplicates. |
-| **Clean** | Deduplicates via DOI and fuzzy title/author matching. Zero data loss. | Fetch new data from the internet. |
-| **Enrich** | Fills missing metadata (abstracts, PDFs, keywords) via Crossref, OpenAlex, Semantic Scholar, and Unpaywall. | Overwrite your existing data. |
-
-## Features
-
-- **Smart Deduplication**: DOI-first clustering with a normalized title + first-author fallback.
-- **Zero Data Loss**: Merges duplicate clusters by keeping the most complete record and appending missing fields from others.
-- **Non-Destructive Enrichment**: Only fills empty fields; existing metadata is never overwritten.
-- **Resilient HTTP**: Automatic retries, exponential backoff, and a 7-day on-disk cache.
-- **Flexible Interfaces**: Use it as a Python library, a CLI tool, or a cross-platform desktop GUI.
-
-## Installation
-
-Requires Python 3.10+.
-
-```bash
-# Core library and CLI
-pip install risforge
-
-# With the optional desktop GUI
-pip install "risforge[gui]"
-```
+It is designed for researchers who need to combine exports from multiple databases, deduplicate records without losing metadata, convert citation formats, and enrich incomplete references with scholarly metadata and open-access links.
 
 ## Quick Start
 
-### Desktop GUI
+### Windows
 
-Launch the graphical interface for a drag-and-drop workflow:
+A standalone Windows installer is available for users who do not want to install Python.
 
-```bash
-risforge-gui
-```
+Download the latest release from the [GitHub Releases](https://github.com/amyrhexa/risforge/releases) page and run the `Risforge-*-Windows-x64.exe` installer.
 
-### Command Line
+No Python installation is required.
 
-Run the full pipeline (merge, clean, and enrich) in a single command:
+### Python
 
-```bash
-risforge pipeline scopus.ris pubmed.ris wos.ris \
-    --email you@example.com \
-    --output final.ris
-```
-
-*Note: An email is required for API "polite pool" access. It is only sent in request headers and never stored.*
-
-Run individual steps if you need to inspect intermediate files:
+RisForge supports **Python 3.10+** and is available on PyPI:
 
 ```bash
-risforge merge scopus.ris pubmed.ris wos.ris merged.ris
-risforge clean merged.ris clean.ris
-risforge enrich clean.ris enriched.ris --email you@example.com
+pip install risforge
 ```
 
-### Python API
+Launch the desktop application with:
+
+```bash
+risforge
+```
+
+## Features
+
+### Citation Conversion
+
+Convert several common citation-export formats into structured RIS records:
+
+- PubMed exports: `.nbib`, `.medline`, `.pubmed`
+- Plain-text bibliographies: `.txt`
+- APA, Vancouver, and numbered reference styles
+
+### Multi-Database Merging
+
+Combine citation exports from sources such as:
+
+- Scopus
+- Web of Science
+- PubMed
+- Reference managers
+- Other RIS-compatible sources
+
+Records are consolidated into a single workflow without modifying the original input files.
+
+### Non-Destructive Deduplication
+
+RisForge identifies duplicate records using bibliographic identifiers and normalized metadata, including:
+
+- Exact DOI matches
+- Normalized title + first-author matching
+
+When duplicates are found, RisForge retains the most complete record as the base and merges missing metadata from the other records.
+
+List-valued fields such as authors and keywords are combined rather than discarded.
+
+### Metadata Enrichment
+
+RisForge can retrieve missing bibliographic metadata from:
+
+- [Crossref](https://www.crossref.org/)
+- [OpenAlex](https://openalex.org/)
+- [Semantic Scholar](https://www.semanticscholar.org/)
+- [Unpaywall](https://unpaywall.org/)
+
+Depending on the available source data, enrichment can provide missing:
+
+- Abstracts
+- Journal information
+- Keywords
+- DOIs and identifiers
+- Open-access PDF links
+
+Existing metadata is preserved rather than blindly overwritten.
+
+### Safe File Handling
+
+RisForge treats source files as read-only during processing.
+
+Generated files are written to the selected output directory, with output handling designed to minimise the risk of leaving partially written result files.
+
+## Desktop Application
+
+The desktop interface brings the complete citation workflow into a single application.
+
+### 1. Add input files
+
+Add sources using:
+
+- **Add Files...**
+- **Add Folder...**
+- Drag and drop
+
+Folder imports can be scanned recursively.
+
+### 2. Select operations
+
+Choose the operations required for the workflow:
+
+**Merge files**
+
+Combines records from all selected inputs into a unified dataset.
+
+**Clean & deduplicate**
+
+Identifies duplicate references and merges their metadata while preserving useful information.
+
+**Enrich metadata**
+
+Queries supported scholarly services to fill selected missing metadata fields.
+
+An email address is required for services that use it for polite API access.
+
+### 3. Select the output directory
+
+Choose where generated files should be written.
+
+The default output directory is:
+
+```text
+~/risforge-output
+```
+
+### 4. Run the workflow
+
+Click **Run Workflow** to start processing.
+
+During execution, the application provides:
+
+- Progress information
+- A collapsible activity log
+- A **Stop** control for interrupting the workflow
+
+### 5. Inspect the results
+
+After completion, the results area provides access to the generated outputs, including:
+
+- The primary RIS output
+- The output directory
+- JSON execution reports
+
+## Python API
+
+RisForge can also be used as a Python library for reproducible scripts and data-processing pipelines.
+
+### Complete workflow
 
 ```python
-from risforge import risforge
+from pathlib import Path
 
-# Automatically merges multiple files, cleans, and enriches
-result = risforge(
-    input_paths=["scopus.ris", "pubmed.ris", "wos.ris"],
-    dedup_path="clean.ris",
-    enriched_path="enriched.ris",
-    email="you@example.com",
+from risforge import WorkflowConfig, run_workflow
+
+config = WorkflowConfig(
+    input_paths=[
+        Path("scopus.ris"),
+        Path("pubmed.nbib"),
+    ],
+    output_dir=Path("./output"),
+    merge=True,
+    clean=True,
+    enrich=True,
+    email="researcher@example.edu",
 )
 
-print(f"Merged: {result.merged_record_count}")
-print(f"Unique: {result.cleaned_record_count}")
-print(f"Enriched: {result.enrichment_stats['enriched']}")
+result = run_workflow(config)
+
+print(f"Cleaned records: {result.records_cleaned}")
+print(f"Enriched records: {result.records_enriched}")
+print(f"Primary output: {result.primary_output_file}")
 ```
 
-## Good to Know
+### Individual operations
 
-- **Unresolved DOIs**: Records without a DOI that fail title-matching are left unmodified and logged to `failed_records.json`.
-- **Merge vs. Clean**: `merge` simply concatenates files. Run `clean` afterward to actually collapse duplicates.
-- **Caching**: API responses are cached for 7 days. Re-running the pipeline on the same data is nearly instant.
+Deduplicate an existing RIS file:
 
-## Contributing
+```python
+from risforge import clean_ris_file
 
-1. Clone and install dev dependencies: `pip install -e ".[dev,gui]"`
-2. Run tests: `pytest`
-3. Open a PR. Please include tests for behavioral changes and update `CHANGELOG.md`. Predictability is a core feature; silent behavior changes are treated as bugs.
+records, errors = clean_ris_file(
+    "raw.ris",
+    "cleaned.ris",
+)
+```
+
+Convert citations to RIS:
+
+```python
+from risforge import convert_to_ris
+
+convert_to_ris(
+    ["citations.txt", "export.nbib"],
+    "converted.ris",
+)
+```
+
+## Development
+
+Clone the repository:
+
+```bash
+git clone https://github.com/amyrhexa/risforge.git
+cd risforge
+```
+
+Install the package in editable mode with development dependencies:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Run the test suite:
+
+```bash
+pytest -v
+```
+
+Run static checks:
+
+```bash
+ruff check .
+black --check .
+```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+RisForge is open-source software released under the [MIT License](LICENSE).

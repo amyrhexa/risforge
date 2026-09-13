@@ -1,33 +1,67 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+TESTS_DIR = Path(__file__).parent
+
+
+class _MockResponse:
+    def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class MockSession:
+    """Mock session intercepting all API requests."""
+
+    def __init__(self, routes: dict[str, dict[str, Any]]) -> None:
+        self.routes = routes
+        self.headers: dict[str, str] = {}
+        self.calls: list[str] = []
+
+    def get(self, url: str, timeout: int = 10) -> _MockResponse:
+        self.calls.append(url)
+        for fragment, payload in self.routes.items():
+            if fragment in url:
+                return _MockResponse(200, payload)
+        return _MockResponse(404, {})
 
 
 @pytest.fixture
 def sample_ris_path() -> Path:
-    """Path to the bundled sample .ris fixture with known duplicates."""
-    return FIXTURES_DIR / "sample.ris"
+    return TESTS_DIR / "sample.ris"
+
+
+@pytest.fixture
+def sample_nbib_path() -> Path:
+    return TESTS_DIR / "sample.nbib"
+
+
+@pytest.fixture
+def sample_txt_path() -> Path:
+    return TESTS_DIR / "sample.txt"
 
 
 @pytest.fixture
 def multi_source_paths(tmp_path: Path) -> list[Path]:
-    """Three source files (scopus/pubmed/wos-style) sharing one duplicate paper.
-    Generated dynamically to ensure tests are hermetic and contain the specific
-    records expected by the merging and pipeline test suites.
-    """
+    """Generate three source files sharing a duplicate entry for merge/dedup tests."""
     scopus = tmp_path / "scopus.ris"
     pubmed = tmp_path / "pubmed.ris"
     wos = tmp_path / "wos.ris"
 
     shared_doi = "10.1016/j.neuroimage.2022.99999"
 
-    # Scopus: 2 valid records + 1 malformed block.
-    # "Cortical thickness" is the 2nd valid record to satisfy ordering tests.
-    scopus_content = f"""TY  - JOUR
+    scopus.write_text(
+        f"""TY  - JOUR
 AU  - Smith, John A.
 TI  - Deep Learning for Diffusion MRI Tractography
 DO  - {shared_doi}
@@ -39,12 +73,14 @@ TI  - Cortical thickness changes in early Parkinson's disease
 ER  -
 
 TY  - JOUR
-AU  - Broken, Record
-TI  - Missing ER terminator entirely
-"""
+AU  - Broken, Block
+TI  - Missing end marker
+""",
+        encoding="utf-8",
+    )
 
-    # Pubmed: 2 valid records. Contains the abstract for the shared paper.
-    pubmed_content = f"""TY  - JOUR
+    pubmed.write_text(
+        f"""TY  - JOUR
 AU  - Doe, Jane
 TI  - Machine learning applications in neuroimaging: a review
 ER  -
@@ -53,12 +89,14 @@ TY  - JOUR
 AU  - Smith, J.A.
 TI  - Deep Learning for Diffusion MRI Tractography
 DO  - {shared_doi}
-AB  - Second copy of the same paper, carries an abstract the others lack.
+AB  - Second copy of the same paper with abstract.
 ER  -
-"""
+""",
+        encoding="utf-8",
+    )
 
-    # Wos: 2 valid records. Contains the keywords for the shared paper.
-    wos_content = f"""TY  - JOUR
+    wos.write_text(
+        f"""TY  - JOUR
 AU  - Lee, Sam
 TI  - Structural connectome differences in schizophrenia
 ER  -
@@ -69,12 +107,9 @@ TI  - Deep Learning for Diffusion MRI Tractography
 DO  - {shared_doi}
 KW  - diffusion MRI
 KW  - tractography
-KW  - deep learning
 ER  -
-"""
-
-    scopus.write_text(scopus_content)
-    pubmed.write_text(pubmed_content)
-    wos.write_text(wos_content)
+""",
+        encoding="utf-8",
+    )
 
     return [scopus, pubmed, wos]

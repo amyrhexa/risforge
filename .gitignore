@@ -1,19 +1,53 @@
+# Python bytecode
 __pycache__/
 *.py[cod]
-*.egg-info/
-.eggs/
+*$py.class
+
+# Distribution / packaging
 build/
 dist/
-.pytest_cache/
-.coverage
-htmlcov/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+MANIFEST
+
+# Virtual environments
 .venv/
 venv/
-.api_cache.sqlite
-*.ris
-!tests/fixtures/*.ris
-!examples/*.ris
+env/
 .env
+
+# Testing
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Linting / type checking caches
 .mypy_cache/
 .ruff_cache/
+.pytype/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
 .DS_Store
+Thumbs.db
+
+# PyInstaller
+*.manifest
+*.spec.bak
+
+# Logs
+*.log
+
+# Jupyter
+.ipynb_checkpoints/

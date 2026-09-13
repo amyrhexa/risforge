@@ -1,0 +1,32 @@
+PMID- 34567890
+OWN - NLM
+STAT- MEDLINE
+DA  - 20210925
+TI  - Machine learning in modern biomedical research.
+FAU - Smith, Alice B
+AU  - Smith AB
+FAU - Jones, Robert C
+AU  - Jones RC
+JT  - Journal of Medical Artificial Intelligence
+TA  - J Med Artif Intell
+DP  - 2021 Oct
+VI  - 15
+IP  - 4
+PG  - 320-335
+AB  - This is an abstract about machine learning applications in biomedical sciences.
+LID - 10.1001/jmai.2021.1234 [doi]
+MH  - Artificial Intelligence
+MH  - Biomedical Research
+PT  - Journal Article
+SO  - J Med Artif Intell. 2021 Oct;15(4):320-335.
+
+PMID- 34567891
+TI  - Functional connectivity in neurological disorders.
+FAU - Doe, Jane M
+AU  - Doe JM
+JT  - Brain Dynamics
+DP  - 2022
+VI  - 8
+PG  - 112
+LID - 10.1016/j.braindyn.2022.0042 [doi]
+PT  - Journal Article

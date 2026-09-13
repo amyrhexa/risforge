@@ -1,0 +1,5 @@
+Smith, John A., and Doe, Jane (2021). Deep learning in diffusion MRI. NeuroImage, 230, pp. 117-129. https://doi.org/10.1016/j.neuroimage.2021.00001
+
+Lee, Sam. Structural connectomics in neuroscience. Brain Connectivity 2020; 10(2): 50-60. doi:10.1089/brain.2020.0002
+
+This is unparseable text without any citation structure or metadata.
