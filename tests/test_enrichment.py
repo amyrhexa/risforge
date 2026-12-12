@@ -75,3 +75,28 @@ class TestRisEnricher:
         assert out_path.exists()
         assert stats["processed"] == 1
         assert stats["enriched"] == 1
+
+
+def test_user_agent_uses_package_version() -> None:
+    from risforge import __version__
+
+    enricher = _make_mock_enricher()
+    assert f"risforge/{__version__} " in enricher.session.headers["User-Agent"]
+
+
+def test_enrich_file_propagates_read_errors(tmp_path) -> None:
+    import pytest
+
+    bad = tmp_path / "bad.ris"
+    bad.write_bytes(b"\xff\xfe\x00\x01")
+    with pytest.raises(ValueError):
+        _make_mock_enricher().enrich_file(bad, tmp_path / "o.ris")
+
+
+def test_title_similarity_ignores_punctuation_and_case() -> None:
+    assert (
+        _make_mock_enricher().string_similarity(
+            "Deep-Learning: MRI!", "deep learning mri"
+        )
+        == 1.0
+    )

@@ -22,6 +22,12 @@ RisRecord = dict[str, Any]
 _RECORD_START = re.compile(r"^(?=TY\s+-)", re.MULTILINE)
 _NON_WORD = re.compile(r"[^\w\s]", flags=re.UNICODE)
 _WHITESPACE = re.compile(r"\s+")
+_YEAR = re.compile(r"\b(1[5-9]\d\d|20\d\d)\b")
+
+# Preprint and print years often differ by one; treat that as the same year.
+_YEAR_TOLERANCE = 1
+# Another abstract only replaces ours when it is clearly longer (truncated copy).
+_ABSTRACT_REPLACE_RATIO = 1.5
 
 
 class CleanRisWriter(rispy.writer.RisWriter):
@@ -35,7 +41,8 @@ class CleanRisWriter(rispy.writer.RisWriter):
 
 def _canonicalize(value: str) -> str:
     normalized = unicodedata.normalize("NFKD", value).lower()
-    normalized = _NON_WORD.sub("", normalized).replace("_", "")
+    normalized = re.sub(r"[-_/]", " ", normalized)  # "Deep-Learning" == "Deep Learning"
+    normalized = _NON_WORD.sub("", normalized)
     return _WHITESPACE.sub(" ", normalized).strip()
 
 
@@ -46,20 +53,38 @@ def normalize_title(title: str | None) -> str:
     return _canonicalize(title)
 
 
+def _initials(given: str) -> str:
+    return "".join(token[0] for token in re.split(r"[\s.\-]+", given) if token)
+
+
+def split_author(name: str) -> tuple[str, str]:
+    """Split an author string into (surname, initials).
+
+    Understands "Last, First M.", "Last AB" (PubMed style) and "First M. Last".
+    """
+    name = name.strip()
+    if "," in name:
+        surname, _, given = name.partition(",")
+        return surname.strip(), _initials(given.strip())
+
+    tokens = name.split()
+    if len(tokens) < 2:
+        return name, ""
+
+    last = tokens[-1]
+    bare = last.replace(".", "")
+    if bare.isalpha() and bare.isupper() and len(bare) <= 3:
+        return " ".join(tokens[:-1]), bare
+    return last, _initials(" ".join(tokens[:-1]))
+
+
 def extract_first_author(author_list: list[str] | None) -> str:
     """Extract a normalized first-author key: surname plus initials."""
     if not author_list or not isinstance(author_list[0], str):
         return ""
 
-    parts = author_list[0].split(",")
-    last_name = parts[0].strip()
-    initials = ""
-
-    if len(parts) > 1:
-        tokens = re.split(r"[\s.\-]+", parts[1].strip())
-        initials = "".join(token[0] for token in tokens if token)
-
-    return _canonicalize(f"{last_name} {initials}".strip())
+    surname, initials = split_author(author_list[0])
+    return _canonicalize(f"{surname} {initials}".strip())
 
 
 def normalize_doi(doi: str | None) -> str:
@@ -69,7 +94,20 @@ def normalize_doi(doi: str | None) -> str:
 
     cleaned = doi.strip().lower()
     cleaned = re.sub(r"^(https?://)?(dx\.)?doi\.org/|^doi:", "", cleaned)
-    return re.sub(r"[\s.,;:]+$", "", cleaned)
+
+    while True:
+        stripped = re.sub(r"[\s.,;:>\]]+$", "", cleaned)
+        # A closing bracket is only noise when it has no opening partner.
+        if stripped.endswith(")") and stripped.count(")") > stripped.count("("):
+            stripped = stripped[:-1]
+        if stripped == cleaned:
+            return cleaned
+        cleaned = stripped
+
+
+def _year_of(record: RisRecord) -> int | None:
+    match = _YEAR.search(str(record.get("year") or record.get("date") or ""))
+    return int(match.group(1)) if match else None
 
 
 def count_fields(record: RisRecord) -> int:
@@ -101,6 +139,38 @@ def _copy_record(record: RisRecord) -> RisRecord:
     return copied
 
 
+def _same_author(first: str, second: str) -> bool:
+    surname_a, initials_a = split_author(first)
+    surname_b, initials_b = split_author(second)
+    if _canonicalize(surname_a) != _canonicalize(surname_b):
+        return False
+    a, b = initials_a.lower(), initials_b.lower()
+    return not a or not b or a.startswith(b) or b.startswith(a)
+
+
+def _merge_list(key: str, target: list[Any], incoming: list[Any]) -> None:
+    """Add new items to target, treating variants of one author as the same."""
+    for item in incoming:
+        if not isinstance(item, str):
+            if item not in target:
+                target.append(item)
+            continue
+
+        for index, existing in enumerate(target):
+            if not isinstance(existing, str):
+                continue
+            if key == "authors":
+                same = _same_author(existing, item)
+            else:
+                same = existing.casefold() == item.casefold()
+            if same:
+                if key == "authors" and len(item) > len(existing):
+                    target[index] = item  # keep the fuller form: "John A." > "J.A."
+                break
+        else:
+            target.append(item)
+
+
 def merge_cluster(cluster: list[RisRecord]) -> RisRecord:
     """Merge duplicate records into one record without losing fields."""
     if len(cluster) == 1:
@@ -125,9 +195,14 @@ def merge_cluster(cluster: list[RisRecord]) -> RisRecord:
             elif key not in merged or not merged[key]:
                 merged[key] = list(value) if isinstance(value, list) else value
             elif isinstance(merged[key], list) and isinstance(value, list):
-                for item in value:
-                    if item not in merged[key]:
-                        merged[key].append(item)
+                _merge_list(key, merged[key], value)
+            elif (
+                key == "abstract"
+                and isinstance(value, str)
+                and isinstance(merged[key], str)
+                and len(value) >= _ABSTRACT_REPLACE_RATIO * len(merged[key])
+            ):
+                merged[key] = value
 
     return merged
 
@@ -138,6 +213,7 @@ class RecordUnionFind:
     def __init__(self, records: list[RisRecord]) -> None:
         self._parents = list(range(len(records)))
         self._root_dois = [normalize_doi(record.get("doi", "")) for record in records]
+        self._root_years = [_year_of(record) for record in records]
 
     def find(self, index: int) -> int:
         root = index
@@ -152,7 +228,7 @@ class RecordUnionFind:
 
         return root
 
-    def union(self, first: int, second: int) -> bool:
+    def union(self, first: int, second: int, check_year: bool = False) -> bool:
         root_first = self.find(first)
         root_second = self.find(second)
 
@@ -165,8 +241,20 @@ class RecordUnionFind:
         if doi_first and doi_second and doi_first != doi_second:
             return False
 
+        year_first = self._root_years[root_first]
+        year_second = self._root_years[root_second]
+
+        if (
+            check_year
+            and year_first is not None
+            and year_second is not None
+            and abs(year_first - year_second) > _YEAR_TOLERANCE
+        ):
+            return False
+
         self._parents[root_first] = root_second
         self._root_dois[root_second] = doi_first or doi_second
+        self._root_years[root_second] = year_first or year_second
         return True
 
 
@@ -214,10 +302,31 @@ def parse_ris_records(
     return records, errors
 
 
+def _prune_empty(records: list[RisRecord]) -> list[RisRecord]:
+    """Drop empty fields so the RIS file has no blank 'XX  - ' lines."""
+    pruned: list[RisRecord] = []
+    for record in records:
+        clean: RisRecord = {}
+        for key, value in record.items():
+            if key == "unknown_tag":
+                tags = {t: [i for i in v if i] for t, v in value.items()}
+                tags = {t: v for t, v in tags.items() if v}
+                if tags:
+                    clean[key] = tags
+            elif isinstance(value, list):
+                items = [item for item in value if item]
+                if items:
+                    clean[key] = items
+            elif value not in ("", None):
+                clean[key] = value
+        pruned.append(clean)
+    return pruned
+
+
 def write_ris_records(records: list[RisRecord], output_path: str | Path) -> None:
     """Write records crash-safely to disk using atomic replacement."""
     target = Path(output_path)
-    text = rispy.dumps(records, implementation=CleanRisWriter)
+    text = rispy.dumps(_prune_empty(records), implementation=CleanRisWriter)
     atomic_write_text(target, text)
 
 
@@ -273,7 +382,7 @@ def clean_ris_file(
         )
 
         if composite_key in composite_map:
-            if union_find.union(index, composite_map[composite_key]):
+            if union_find.union(index, composite_map[composite_key], check_year=True):
                 title_author_duplicates_removed += 1
             composite_map[composite_key] = union_find.find(index)
         else:

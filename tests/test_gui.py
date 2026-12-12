@@ -18,6 +18,7 @@ def test_single_screen_initialization(qtbot) -> None:
     assert window.merge_cb is not None
     assert window.clean_cb is not None
     assert window.enrich_cb is not None
+    assert window.export_cb is not None
     assert window.run_button is not None
     assert not window.run_button.isEnabled()
 
@@ -37,6 +38,12 @@ def test_run_button_validation_flow(qtbot, sample_ris_path) -> None:
     # Uncheck operations with only RIS files -> Disabled
     window.merge_cb.setChecked(False)
     window.clean_cb.setChecked(False)
+    assert not window.run_button.isEnabled()
+
+    # Export to Excel alone is a valid action
+    window.export_cb.setChecked(True)
+    assert window.run_button.isEnabled()
+    window.export_cb.setChecked(False)
     assert not window.run_button.isEnabled()
 
     # Check Enrich -> email container visible; disabled until valid email
@@ -148,6 +155,7 @@ def test_workflow_lock_and_restore(qtbot, sample_ris_path) -> None:
     assert not window.merge_cb.isEnabled()
     assert not window.clean_cb.isEnabled()
     assert not window.enrich_cb.isEnabled()
+    assert not window.export_cb.isEnabled()
     assert not window.email_edit.isEnabled()
     assert not window.delay_spin.isEnabled()
     assert not window.output_dir_edit.isEnabled()
@@ -168,3 +176,19 @@ def test_workflow_lock_and_restore(qtbot, sample_ris_path) -> None:
     assert window.run_button.isEnabled()
     assert not window.stop_button.isEnabled()
     assert window.log_toggle.isEnabled()
+
+
+def test_menu_bar_has_file_and_help(qtbot) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+
+    titles = [action.text() for action in window.menuBar().actions()]
+    assert titles == ["&File", "&Help"]
+
+
+def test_output_dir_is_excluded_from_folder_scans(qtbot, tmp_path) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.output_dir_edit.setText(str(tmp_path / "out"))
+
+    assert window._output_dirs_to_skip() == [tmp_path / "out"]

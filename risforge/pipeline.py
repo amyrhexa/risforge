@@ -25,6 +25,8 @@ from risforge.converters import (
     convert_text_file,
 )
 from risforge.enrichment import RisEnricher, build_cached_session
+from risforge.excel_export import export_ris_to_xlsx
+from risforge.exceptions import RisForgeError
 from risforge.io_utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -165,6 +167,7 @@ class WorkflowConfig:
     email: str = ""
     request_delay: float = 0.1
     cache_name: str | Path | None = None
+    export_excel: bool = False
 
 
 @dataclass
@@ -187,6 +190,9 @@ class WorkflowResult:
     run_report_path: Path
     conversion_report_path: Path | None = None
     failed_records_report_path: Path | None = None
+    excel_files: list[Path] = field(default_factory=list)
+    records_exported: int = 0
+    cancelled: bool = False
 
     @property
     def primary_output_file(self) -> Path | None:
@@ -198,18 +204,13 @@ class WorkflowResult:
         return self.output_files[0] if self.output_files else None
 
 
-@dataclass
-class PipelineResult:
-    """Backward-compatible result object for legacy pipeline callers."""
-
-    cleaned_record_count: int = 0
-    cleaning_errors: list[tuple[int, str]] = field(default_factory=list)
-    enrichment_stats: dict[str, Any] = field(default_factory=dict)
-    input_file_count: int = 1
-    merged_record_count: int = 0
-    merge_path: Path | None = None
-    dedup_path: Path | None = None
-    enriched_path: Path | None = None
+def _stage_suffix(config: WorkflowConfig) -> str:
+    """Suffix of the last RIS stage that runs, used to name the Excel file."""
+    if config.enrich:
+        return ".enriched"
+    if config.clean:
+        return ".clean"
+    return ""
 
 
 def plan_workflow_outputs(config: WorkflowConfig) -> list[Path]:
@@ -220,73 +221,46 @@ def plan_workflow_outputs(config: WorkflowConfig) -> list[Path]:
     out_dir = config.output_dir.expanduser()
     resolved_inputs = {p.expanduser().resolve() for p in config.input_paths}
 
-    planned: list[Path] = [
-        make_safe_output_path(out_dir / "run_report.json", resolved_inputs)
-    ]
+    def safe(name: str) -> Path:
+        return make_safe_output_path(out_dir / name, resolved_inputs)
 
-    has_non_ris = any(detect_format(p) != "RIS" for p in config.input_paths)
-    if has_non_ris:
-        planned.append(
-            make_safe_output_path(out_dir / "conversion_report.json", resolved_inputs)
-        )
+    planned: list[Path] = [safe("run_report.json")]
+    suffix = _stage_suffix(config)
+
+    if any(detect_format(p) != "RIS" for p in config.input_paths):
+        planned.append(safe("conversion_report.json"))
+
+    stems = resolve_output_stems(config.input_paths)
 
     if config.enrich:
         if config.merge:
-            planned.append(
-                make_safe_output_path(out_dir / "failed_records.json", resolved_inputs)
-            )
+            planned.append(safe("failed_records.json"))
         else:
-            stems = resolve_output_stems(config.input_paths)
-            for p in config.input_paths:
-                planned.append(
-                    make_safe_output_path(
-                        out_dir / f"{stems[p]}_failed_records.json", resolved_inputs
-                    )
-                )
+            planned.extend(
+                safe(f"{stems[p]}_failed_records.json") for p in config.input_paths
+            )
 
     if config.merge:
-        merged_base = make_safe_output_path(out_dir / "merged.ris", resolved_inputs)
-        planned.append(merged_base)
-
+        planned.append(safe("merged.ris"))
         if config.clean:
-            planned.append(
-                make_safe_output_path(out_dir / "merged.clean.ris", resolved_inputs)
-            )
+            planned.append(safe("merged.clean.ris"))
         if config.enrich:
-            planned.append(
-                make_safe_output_path(out_dir / "merged.enriched.ris", resolved_inputs)
-            )
+            planned.append(safe("merged.enriched.ris"))
+        if config.export_excel:
+            planned.append(safe(f"merged{suffix}.xlsx"))
     else:
-        stems = resolve_output_stems(config.input_paths)
         for p in config.input_paths:
             stem = stems[p]
-            fmt = detect_format(p)
-
-            if fmt != "RIS":
-                planned.append(
-                    make_safe_output_path(out_dir / f"{stem}.ris", resolved_inputs)
-                )
+            if detect_format(p) != "RIS":
+                planned.append(safe(f"{stem}.ris"))
             if config.clean:
-                planned.append(
-                    make_safe_output_path(
-                        out_dir / f"{stem}.clean.ris", resolved_inputs
-                    )
-                )
+                planned.append(safe(f"{stem}.clean.ris"))
             if config.enrich:
-                planned.append(
-                    make_safe_output_path(
-                        out_dir / f"{stem}.enriched.ris", resolved_inputs
-                    )
-                )
+                planned.append(safe(f"{stem}.enriched.ris"))
+            if config.export_excel:
+                planned.append(safe(f"{stem}{suffix}.xlsx"))
 
-    seen: set[Path] = set()
-    unique_planned: list[Path] = []
-    for p in planned:
-        if p not in seen:
-            seen.add(p)
-            unique_planned.append(p)
-
-    return unique_planned
+    return list(dict.fromkeys(planned))
 
 
 def run_workflow(
@@ -296,7 +270,11 @@ def run_workflow(
     on_log: Callable[[str, str], None] | None = None,
     cancel_event: Any | None = None,
 ) -> WorkflowResult:
-    """Execute the complete RisForge workflow across selected files."""
+    """Execute the complete RisForge workflow across selected files.
+
+    ``on_progress`` always receives (done, 1000): one overall progress scale,
+    shared by every stage, so the bar never jumps backwards.
+    """
     if not config.input_paths:
         raise ValueError("run_workflow() requires at least one input file.")
 
@@ -310,290 +288,287 @@ def run_workflow(
         else:
             logger.info(msg)
 
+    def _stage(name: str, msg: str) -> None:
+        if on_stage:
+            on_stage(name, msg)
+
+    def _progress(fraction: float) -> None:
+        if on_progress:
+            on_progress(int(max(0.0, min(1.0, fraction)) * 1000), 1000)
+
+    def _cancelled() -> bool:
+        return _is_cancelled(cancel_event)
+
     out_dir = config.output_dir.expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     input_paths = [Path(p).expanduser() for p in config.input_paths]
     resolved_inputs = {p.resolve() for p in input_paths}
+    stems = resolve_output_stems(input_paths)
+    suffix = _stage_suffix(config)
+
+    def safe(name: str) -> Path:
+        return make_safe_output_path(out_dir / name, resolved_inputs)
 
     output_files: list[Path] = []
+    excel_files: list[Path] = []
     report_files: list[Path] = []
     conversion_reports: list[FileConversionReport] = []
     file_failures: list[tuple[str, str]] = []
 
-    records_parsed = 0
-    records_converted = 0
-    records_merged = 0
-    records_cleaned = 0
-    records_enriched = 0
-    records_failed = 0
-    records_skipped = 0
-    conversion_warnings = 0
-    malformed_blocks = 0
+    counts = {
+        "parsed": 0,
+        "converted": 0,
+        "merged": 0,
+        "cleaned": 0,
+        "enriched": 0,
+        "failed": 0,
+        "skipped": 0,
+        "warnings": 0,
+        "malformed": 0,
+        "exported": 0,
+    }
 
     shared_session = build_cached_session(config.cache_name) if config.enrich else None
 
+    def _load(path: Path) -> list[RisRecord]:
+        """Read one input file as RIS records, converting other formats."""
+        fmt = detect_format(path)
+        if fmt in ("NBIB", "Plain Text"):
+            _log("INFO", f"Converting {path.name} ({fmt}) to RIS...")
+            records, report = _convert_input_file(path)
+            conversion_reports.append(report)
+            counts["converted"] += report.converted_records
+            counts["skipped"] += report.skipped_records
+            counts["warnings"] += report.warnings_count
+            return records
+
+        _log("INFO", f"Reading {path.name}...")
+        records, errors = parse_ris_records(path)
+        counts["parsed"] += len(records)
+        counts["malformed"] += len(errors)
+        return records
+
+    def _enrich(
+        source: Path,
+        target: Path,
+        fail_report: Path,
+        progress: Callable[[int, int], None],
+    ) -> bool:
+        """Enrich one RIS file. Returns False if the user cancelled."""
+        enricher = RisEnricher(email=config.email, session=shared_session)
+        stats = enricher.enrich_file(
+            input_path=source,
+            output_path=target,
+            fail_report_path=fail_report,
+            request_delay_seconds=config.request_delay,
+            progress_callback=progress,
+            cancel_event=cancel_event,
+        )
+        if stats.get("cancelled"):
+            return False
+
+        counts["enriched"] += stats.get("enriched", 0)
+        counts["failed"] += stats.get("failed", 0)
+        output_files.append(target)
+        if enricher.failed_records and fail_report.exists():
+            report_files.append(fail_report)
+        return True
+
+    def _export(source: Path, target: Path) -> None:
+        _stage("export", f"Creating Excel table {target.name}...")
+        counts["exported"] += export_ris_to_xlsx(source, target)
+        excel_files.append(target)
+        _log("INFO", f"Created Excel table {target.name}")
+
     if config.merge:
         all_records: list[RisRecord] = []
+        read_share = 0.4 if config.enrich else 1.0
 
         for index, path in enumerate(input_paths, start=1):
-            if _is_cancelled(cancel_event):
-                _log("INFO", "Workflow cancelled cooperatively.")
+            if _cancelled():
                 break
-
-            fmt = detect_format(path)
-
+            _stage("convert", f"Reading {path.name} ({index}/{len(input_paths)})")
             try:
-                if fmt in ("NBIB", "Plain Text"):
-                    _log("INFO", f"Converting {path.name} ({fmt}) to RIS...")
-                    if on_stage:
-                        on_stage("convert", f"Converting {path.name}")
-
-                    recs, rep = _convert_input_file(path)
-                    conversion_reports.append(rep)
-                    records_converted += rep.converted_records
-                    records_skipped += rep.skipped_records
-                    conversion_warnings += rep.warnings_count
-                    all_records.extend(recs)
-                else:
-                    _log("INFO", f"Parsing RIS file {path.name}...")
-                    recs, errors = parse_ris_records(path)
-                    records_parsed += len(recs)
-                    malformed_blocks += len(errors)
-                    all_records.extend(recs)
+                all_records.extend(_load(path))
             except Exception as err:  # noqa: BLE001
-                _log("ERROR", f"Failed to process input file {path.name}: {err}")
+                _log("ERROR", f"Could not read {path.name}: {err}")
                 file_failures.append((str(path), str(err)))
+            _progress(read_share * index / len(input_paths))
 
-            if on_progress:
-                on_progress(index, len(input_paths))
-
-        merged_target = make_safe_output_path(out_dir / "merged.ris", resolved_inputs)
-        write_ris_records(all_records, merged_target)
-        output_files.append(merged_target)
-        records_merged = len(all_records)
-        _log("INFO", f"Merged {records_merged} records into {merged_target.name}")
-
-        current_working_file = merged_target
-
-        if config.clean and not _is_cancelled(cancel_event):
-            if on_stage:
-                on_stage("clean", "Cleaning and deduplicating merged records...")
-
-            clean_target = make_safe_output_path(
-                out_dir / "merged.clean.ris", resolved_inputs
-            )
-            cleaned_recs, clean_errs = clean_ris_file(
-                current_working_file, clean_target
-            )
-            records_cleaned = len(cleaned_recs)
-            malformed_blocks += len(clean_errs)
-            output_files.append(clean_target)
-            _log(
-                "INFO",
-                f"Cleaned {records_cleaned} unique records into {clean_target.name}",
-            )
-            current_working_file = clean_target
-
-        if config.enrich and not _is_cancelled(cancel_event):
-            if on_stage:
-                on_stage("enrich", "Enriching citations from scholarly APIs...")
-
-            enrich_target = make_safe_output_path(
-                out_dir / "merged.enriched.ris", resolved_inputs
-            )
-            fail_report_target = make_safe_output_path(
-                out_dir / "failed_records.json", resolved_inputs
+        if file_failures and len(file_failures) == len(input_paths):
+            raise RisForgeError(
+                "None of the selected files could be read:\n"
+                + "\n".join(f"- {Path(p).name}: {e}" for p, e in file_failures)
             )
 
-            enricher = RisEnricher(email=config.email, session=shared_session)
-            stats = enricher.enrich_file(
-                input_path=current_working_file,
-                output_path=enrich_target,
-                fail_report_path=fail_report_target,
-                request_delay_seconds=config.request_delay,
-                progress_callback=on_progress,
-                cancel_event=cancel_event,
-            )
+        if not _cancelled():
+            merged = safe("merged.ris")
+            write_ris_records(all_records, merged)
+            output_files.append(merged)
+            counts["merged"] = len(all_records)
+            _log("INFO", f"Merged {len(all_records)} records into {merged.name}")
+            current = merged
 
-            records_enriched = stats.get("enriched", 0)
-            records_failed = stats.get("failed", 0)
-            output_files.append(enrich_target)
+            if config.clean and not _cancelled():
+                _stage("clean", "Removing duplicates and tidying records...")
+                clean_target = safe("merged.clean.ris")
+                cleaned, errs = clean_ris_file(current, clean_target)
+                counts["cleaned"] = len(cleaned)
+                counts["malformed"] += len(errs)
+                output_files.append(clean_target)
+                _log(
+                    "INFO", f"Kept {len(cleaned)} unique records in {clean_target.name}"
+                )
+                current = clean_target
 
-            if enricher.failed_records and fail_report_target.exists():
-                report_files.append(fail_report_target)
+            if config.enrich and not _cancelled():
+                _stage("enrich", "Filling in missing details from online sources...")
+                enrich_target = safe("merged.enriched.ris")
+                if _enrich(
+                    current,
+                    enrich_target,
+                    safe("failed_records.json"),
+                    lambda cur, tot: _progress(
+                        read_share + (1 - read_share) * cur / tot
+                    ),
+                ):
+                    current = enrich_target
+                    _log(
+                        "INFO",
+                        f"Enrichment done: {counts['enriched']} updated, "
+                        f"{counts['failed']} not found online",
+                    )
 
-            _log(
-                "INFO",
-                f"Enrichment complete: {records_enriched} enriched, {records_failed} failed",
-            )
-
+            if config.export_excel and not _cancelled():
+                _export(current, safe(f"merged{suffix}.xlsx"))
     else:
         if (
             not config.clean
             and not config.enrich
+            and not config.export_excel
             and all(detect_format(p) == "RIS" for p in input_paths)
         ):
-            _log(
-                "WARNING",
-                "No operations selected for RIS-only inputs; no output files will be produced.",
-            )
+            _log("WARNING", "Nothing to do: only RIS files and no actions chosen.")
 
-        stems = resolve_output_stems(input_paths)
-        total_files = len(input_paths)
+        total = len(input_paths)
 
         for file_idx, path in enumerate(input_paths, start=1):
-            if _is_cancelled(cancel_event):
-                _log("INFO", "Workflow cancelled cooperatively.")
+            if _cancelled():
                 break
 
             stem = stems[path]
-            fmt = detect_format(path)
-            current_file: Path | None = None
+            label = f"{path.name} ({file_idx}/{total})"
 
             try:
-                if fmt in ("NBIB", "Plain Text"):
-                    _log("INFO", f"Converting {path.name} ({fmt}) to RIS...")
-                    if on_stage:
-                        on_stage(
-                            "convert",
-                            f"Converting {path.name} ({file_idx}/{total_files})",
-                        )
-
-                    recs, rep = _convert_input_file(path)
-                    conversion_reports.append(rep)
-                    records_converted += rep.converted_records
-                    records_skipped += rep.skipped_records
-                    conversion_warnings += rep.warnings_count
-
-                    conv_target = make_safe_output_path(
-                        out_dir / f"{stem}.ris", resolved_inputs
-                    )
-                    write_ris_records(recs, conv_target)
+                current: Path = path
+                if detect_format(path) != "RIS":
+                    _stage("convert", f"Converting {label}")
+                    conv_target = safe(f"{stem}.ris")
+                    write_ris_records(_load(path), conv_target)
                     output_files.append(conv_target)
-                    current_file = conv_target
+                    current = conv_target
                 else:
-                    _log("INFO", f"Processing {path.name}...")
-                    recs, errors = parse_ris_records(path)
-                    records_parsed += len(recs)
-                    malformed_blocks += len(errors)
-                    current_file = path
+                    _stage("convert", f"Reading {label}")
+                    _load(path)  # counts records and damaged entries
 
-                if config.clean and current_file:
-                    if on_stage:
-                        on_stage(
-                            "clean", f"Cleaning {path.name} ({file_idx}/{total_files})"
-                        )
-
-                    clean_target = make_safe_output_path(
-                        out_dir / f"{stem}.clean.ris", resolved_inputs
-                    )
-                    cleaned_recs, clean_errs = clean_ris_file(
-                        current_file, clean_target
-                    )
-                    records_cleaned += len(cleaned_recs)
-                    malformed_blocks += len(clean_errs)
+                if config.clean:
+                    _stage("clean", f"Tidying {label}")
+                    clean_target = safe(f"{stem}.clean.ris")
+                    cleaned, errs = clean_ris_file(current, clean_target)
+                    counts["cleaned"] += len(cleaned)
+                    counts["malformed"] += len(errs)
                     output_files.append(clean_target)
-                    current_file = clean_target
+                    current = clean_target
 
-                if config.enrich and current_file:
-                    if on_stage:
-                        on_stage(
-                            "enrich",
-                            f"Enriching {path.name} ({file_idx}/{total_files})",
-                        )
-
-                    enrich_target = make_safe_output_path(
-                        out_dir / f"{stem}.enriched.ris", resolved_inputs
+                if config.enrich:
+                    _stage("enrich", f"Filling in details for {label}")
+                    enrich_target = safe(f"{stem}.enriched.ris")
+                    done = _enrich(
+                        current,
+                        enrich_target,
+                        safe(f"{stem}_failed_records.json"),
+                        lambda cur, tot, i=file_idx: _progress(
+                            (i - 1 + 0.2 + 0.8 * cur / tot) / total
+                        ),
                     )
-                    fail_report_target = make_safe_output_path(
-                        out_dir / f"{stem}_failed_records.json", resolved_inputs
-                    )
+                    if not done:
+                        break
+                    current = enrich_target
 
-                    enricher = RisEnricher(email=config.email, session=shared_session)
-                    stats = enricher.enrich_file(
-                        input_path=current_file,
-                        output_path=enrich_target,
-                        fail_report_path=fail_report_target,
-                        request_delay_seconds=config.request_delay,
-                        progress_callback=on_progress,
-                        cancel_event=cancel_event,
-                    )
-
-                    records_enriched += stats.get("enriched", 0)
-                    records_failed += stats.get("failed", 0)
-                    output_files.append(enrich_target)
-
-                    if enricher.failed_records and fail_report_target.exists():
-                        report_files.append(fail_report_target)
+                if config.export_excel:
+                    _export(current, safe(f"{stem}{suffix}.xlsx"))
 
             except Exception as err:  # noqa: BLE001
-                _log("ERROR", f"Failed to process file {path.name}: {err}")
+                _log("ERROR", f"Could not process {path.name}: {err}")
                 file_failures.append((str(path), str(err)))
 
-            if on_progress:
-                on_progress(file_idx, total_files)
+            _progress(file_idx / total)
 
     conversion_report_path: Path | None = None
     if conversion_reports:
-        conversion_report_path = make_safe_output_path(
-            out_dir / "conversion_report.json", resolved_inputs
+        conversion_report_path = safe("conversion_report.json")
+        ConversionReport.from_file_reports(conversion_reports).write_json(
+            conversion_report_path
         )
-        report = ConversionReport.from_file_reports(conversion_reports)
-        report.write_json(conversion_report_path)
         report_files.insert(0, conversion_report_path)
 
-    run_report_path = make_safe_output_path(
-        out_dir / "run_report.json", resolved_inputs
-    )
+    run_report_path = safe("run_report.json")
+    was_cancelled = _cancelled()
 
     run_summary: dict[str, Any] = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "cancelled": was_cancelled,
         "selected_input_files": [str(p) for p in input_paths],
         "detected_formats": {str(p): detect_format(p) for p in input_paths},
         "selected_operations": {
             "merge": config.merge,
             "clean": config.clean,
             "enrich": config.enrich,
+            "export_excel": config.export_excel,
         },
         "output_directory": str(out_dir),
         "generated_output_files": [str(p) for p in output_files],
+        "generated_excel_files": [str(p) for p in excel_files],
         "report_files": [str(p) for p in report_files] + [str(run_report_path)],
-        "number_of_records_parsed": records_parsed,
-        "number_of_records_converted": records_converted,
-        "number_of_records_merged": records_merged,
-        "number_of_records_cleaned": records_cleaned,
-        "number_of_records_enriched": records_enriched,
-        "number_of_warnings": conversion_warnings,
-        "number_of_skipped_records": records_skipped,
-        "number_of_failed_records": records_failed,
-        "malformed_ris_blocks": malformed_blocks,
+        "number_of_records_parsed": counts["parsed"],
+        "number_of_records_converted": counts["converted"],
+        "number_of_records_merged": counts["merged"],
+        "number_of_records_cleaned": counts["cleaned"],
+        "number_of_records_enriched": counts["enriched"],
+        "number_of_records_exported": counts["exported"],
+        "number_of_warnings": counts["warnings"],
+        "number_of_skipped_records": counts["skipped"],
+        "number_of_failed_records": counts["failed"],
+        "malformed_ris_blocks": counts["malformed"],
         "file_failures": file_failures,
     }
 
-    run_text = json.dumps(run_summary, indent=2, ensure_ascii=False)
-    atomic_write_text(run_report_path, run_text)
-    report_files.append(run_report_path)
-
-    failed_records_report_path = next(
-        (p for p in report_files if "failed" in p.name), None
+    atomic_write_text(
+        run_report_path, json.dumps(run_summary, indent=2, ensure_ascii=False)
     )
+    report_files.append(run_report_path)
 
     return WorkflowResult(
         output_files=output_files,
         report_files=report_files,
         input_file_count=len(input_paths),
-        records_parsed=records_parsed,
-        records_converted=records_converted,
-        records_merged=records_merged,
-        records_cleaned=records_cleaned,
-        records_enriched=records_enriched,
-        records_failed=records_failed,
-        records_skipped=records_skipped,
-        warnings_count=conversion_warnings,
-        malformed_blocks=malformed_blocks,
+        records_parsed=counts["parsed"],
+        records_converted=counts["converted"],
+        records_merged=counts["merged"],
+        records_cleaned=counts["cleaned"],
+        records_enriched=counts["enriched"],
+        records_failed=counts["failed"],
+        records_skipped=counts["skipped"],
+        warnings_count=counts["warnings"],
+        malformed_blocks=counts["malformed"],
         file_failures=file_failures,
         run_report_path=run_report_path,
         conversion_report_path=conversion_report_path,
-        failed_records_report_path=failed_records_report_path,
+        failed_records_report_path=next(
+            (p for p in report_files if "failed" in p.name), None
+        ),
+        excel_files=excel_files,
+        records_exported=counts["exported"],
+        cancelled=was_cancelled,
     )

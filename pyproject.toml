@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "risforge"
-version = "1.0.0"
-description = "Single-screen desktop application to merge, clean, deduplicate, convert, and enrich bibliographic citation files."
+dynamic = ["version"]
+description = "Desktop application to merge, clean, deduplicate, convert, enrich, and export bibliographic citation files to Excel."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "MIT"
@@ -45,6 +45,7 @@ dependencies = [
     "requests>=2.31.0",
     "requests-cache>=1.2.0",
     "PySide6>=6.5.0",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]
@@ -64,6 +65,9 @@ Changelog = "https://github.com/amyrhexa/risforge/blob/main/CHANGELOG.md"
 
 [project.gui-scripts]
 risforge = "risforge.gui_app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "risforge._version.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["."]

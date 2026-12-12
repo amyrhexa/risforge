@@ -5,6 +5,7 @@ Bundles PySide6 dependencies, excludes unused Qt modules, and suppresses the con
 """
 
 import os
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 # 1. Modules to exclude to reduce build time and bundle size
@@ -62,6 +63,7 @@ hidden_imports += [
     "charset_normalizer",
     "sqlite3",
     "rispy",
+    "openpyxl",
 ]
 
 # 3. Collect datas (certificates + application resources)

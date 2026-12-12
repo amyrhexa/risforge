@@ -68,8 +68,7 @@ CUSTOM_TAG - Important metadata
 
     records, _report = convert_nbib_file(nbib_file)
     assert len(records) == 1
-    assert "CUSTOM_TAG" in records[0]["unknown_tag"]
-    assert records[0]["unknown_tag"]["CUSTOM_TAG"] == ["Important metadata"]
+    assert "CUSTOM_TAG: Important metadata" in records[0]["notes"]
 
 
 def test_convert_plain_text_apa_and_vancouver() -> None:
@@ -110,3 +109,14 @@ def test_convert_to_ris_writes_output_and_report(
     data = json.loads(rep_file.read_text(encoding="utf-8"))
     assert "summary" in data
     assert "files" in data
+
+
+def test_text_authors_keep_surname_comma_given_form() -> None:
+    from risforge.converters import _parse_authors_string
+
+    assert _parse_authors_string("Smith, John A., and Doe, Jane") == [
+        "Smith, John A.",
+        "Doe, Jane",
+    ]
+    assert _parse_authors_string("Lee, Sam") == ["Lee, Sam"]
+    assert _parse_authors_string("Smith, J., Jones, K.") == ["Smith, J.", "Jones, K."]

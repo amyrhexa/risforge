@@ -420,6 +420,21 @@ QToolTip {{
     padding: 4px 8px;
 }}
 
+QMenuBar {{
+    background-color: {palette["surface"]};
+    border-bottom: 1px solid {palette["border"]};
+}}
+
+QMenuBar::item {{
+    padding: 5px 10px;
+    background: transparent;
+}}
+
+QMenuBar::item:selected {{
+    background-color: {palette["hover"]};
+    border-radius: 4px;
+}}
+
 QMenu {{
     background-color: {palette["surface_raised"]};
     color: {palette["text"]};

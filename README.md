@@ -6,27 +6,36 @@ It is designed for researchers who need to combine exports from multiple databas
 
 ## Quick Start
 
-### Windows
+### Windows (Standalone)
 
 A standalone Windows installer is available for users who do not want to install Python.
 
 Download the latest release from the [GitHub Releases](https://github.com/amyrhexa/risforge/releases) page and run the `Risforge-*-Windows-x64.exe` installer.
 
-No Python installation is required.
+### Python (`uv`)
 
-### Python
+RisForge supports **Python 3.10+** and is available on PyPI.
 
-RisForge supports **Python 3.10+** and is available on PyPI:
+**Run the desktop app immediately without manual installation:**
 
 ```bash
-pip install risforge
+uvx risforge
 ```
 
-Launch the desktop application with:
+**Install globally as a CLI/desktop tool:**
 
 ```bash
+uv tool install risforge
 risforge
 ```
+
+**Add to an existing `uv` project (for library usage):**
+
+```bash
+uv add risforge
+```
+
+_(Alternatively, install into an active virtual environment with `uv pip install risforge`.)_
 
 ## Features
 
@@ -80,6 +89,10 @@ Depending on the available source data, enrichment can provide missing:
 
 Existing metadata is preserved rather than blindly overwritten.
 
+### Excel Export
+
+Turn any RIS result into a tidy `.xlsx` table: **Article ID**, **Title**, **First Author**, **Year**, **Journal**, plus all authors, type, volume, issue, pages, DOI, link, keywords and abstract. Headers are colour-grouped, rows are banded, and DOIs are clickable.
+
 ### Safe File Handling
 
 RisForge treats source files as read-only during processing.
@@ -90,11 +103,13 @@ Generated files are written to the selected output directory, with output handli
 
 The desktop interface brings the complete citation workflow into a single application.
 
+![RisForge desktop workflow](risforge/resources/screenshot.png)
+
 ### 1. Add input files
 
 Add sources using:
 
-- **Add Files...**
+- **Add Files…**
 - **Add Folder...**
 - Drag and drop
 
@@ -104,17 +119,21 @@ Folder imports can be scanned recursively.
 
 Choose the operations required for the workflow:
 
-**Merge files**
+**Combine files into one**
 
 Combines records from all selected inputs into a unified dataset.
 
-**Clean & deduplicate**
+**Remove duplicates**
 
 Identifies duplicate references and merges their metadata while preserving useful information.
 
-**Enrich metadata**
+**Fill in missing details**
 
 Queries supported scholarly services to fill selected missing metadata fields.
+
+**Export to Excel**
+
+Creates an `.xlsx` table from the final RIS result of each run.
 
 An email address is required for services that use it for polite API access.
 
@@ -167,6 +186,7 @@ config = WorkflowConfig(
     clean=True,
     enrich=True,
     email="researcher@example.edu",
+    export_excel=True,
 )
 
 result = run_workflow(config)
@@ -189,6 +209,14 @@ records, errors = clean_ris_file(
 )
 ```
 
+Export a RIS file to Excel:
+
+```python
+from risforge import export_ris_to_xlsx
+
+export_ris_to_xlsx("cleaned.ris", "articles.xlsx")
+```
+
 Convert citations to RIS:
 
 ```python
@@ -202,32 +230,37 @@ convert_to_ris(
 
 ## Development
 
-Clone the repository:
+Clone the repository and sync the environment (requires [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 git clone https://github.com/amyrhexa/risforge.git
 cd risforge
+uv sync --all-extras
 ```
 
-Install the package in editable mode with development dependencies:
+Run the desktop application from source:
 
 ```bash
-pip install -e ".[dev]"
+uv run risforge
 ```
 
 Run the test suite:
 
 ```bash
-pytest -v
+uv run pytest -v
 ```
 
 Run static checks:
 
 ```bash
-ruff check .
-black --check .
+uv run ruff check .
+uv run black --check .
 ```
 
 ## License
 
 RisForge is open-source software released under the [MIT License](LICENSE).
+
+```
+
+```

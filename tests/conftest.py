@@ -8,6 +8,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QSettings
+
 TESTS_DIR = Path(__file__).parent
 
 
@@ -34,6 +36,19 @@ class MockSession:
             if fragment in url:
                 return _MockResponse(200, payload)
         return _MockResponse(404, {})
+
+
+@pytest.fixture(autouse=True)
+def _isolated_qsettings(tmp_path, monkeypatch):
+    """Point the window's QSettings at a throw-away file, never the real one."""
+    from risforge import gui_main_window
+
+    ini = str(tmp_path / "settings.ini")
+    monkeypatch.setattr(
+        gui_main_window,
+        "QSettings",
+        lambda *_a: QSettings(ini, QSettings.Format.IniFormat),
+    )
 
 
 @pytest.fixture
