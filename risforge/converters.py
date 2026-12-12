@@ -280,10 +280,15 @@ def _convert_single_nbib_record(
         "PT",
     }
 
-    unknown_tag: dict[str, list[str]] = defaultdict(list)
-    for tag, vals in raw_tags.items():
-        if tag not in mapped_keys:
-            unknown_tag[tag].extend(vals)
+    # PubMed tags are up to four letters long, which RIS cannot represent, so
+    # anything we do not map is kept as readable notes ("SO: J Med ...").
+    notes = [
+        f"{tag}: {val}"
+        for tag, vals in raw_tags.items()
+        if tag not in mapped_keys
+        for val in vals
+        if val
+    ]
 
     if not title and not doi and not authors:
         return None, ConversionRecordResult(
@@ -311,7 +316,7 @@ def _convert_single_nbib_record(
         "doi": doi or "",
         "urls": urls,
         "keywords": keywords,
-        "unknown_tag": unknown_tag,
+        "notes": notes,
     }
 
     result = ConversionRecordResult(
@@ -392,7 +397,7 @@ def _parse_authors_string(authors_str: str) -> list[str]:
 
         temp.append(token)
 
-        if len(temp) == 2 and len(temp[1]) <= 4 and re.match(r"^[A-Z.\s]+$", temp[1]):
+        if len(temp) == 2 and not re.search(r"\d", temp[1]):
             authors.append(f"{temp[0]}, {temp[1]}")
             temp = []
         elif len(temp) == 1 and not re.search(r"\s", temp[0]) and len(parts) > 1:
@@ -488,9 +493,6 @@ def _convert_single_text_citation(
             raw_snippet=clean_text[:120],
         )
 
-    unknown_tag = defaultdict(list)
-    unknown_tag["TX"].append(clean_text)
-
     record: RisRecord = {
         "type_of_reference": "JOUR",
         "title": title,
@@ -503,7 +505,7 @@ def _convert_single_text_citation(
         "end_page": end_page,
         "doi": doi or "",
         "urls": urls,
-        "unknown_tag": unknown_tag,
+        "notes": [f"Original citation: {clean_text}"],
     }
 
     result = ConversionRecordResult(

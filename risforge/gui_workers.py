@@ -46,13 +46,14 @@ class _ScanSignals(QObject):
 class DirectoryScanWorker(QRunnable):
     """Background scanner for directory imports and drag-and-drop."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, exclude_dirs: list[Path] | None = None) -> None:
         super().__init__()
         self._directory = directory
+        self._exclude_dirs = exclude_dirs or []
         self.signals = _ScanSignals()
 
     def run(self) -> None:
-        found = scan_directory_for_inputs(self._directory)
+        found = scan_directory_for_inputs(self._directory, self._exclude_dirs)
         self.signals.finished.emit(self._directory, found)
 
 

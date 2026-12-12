@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -63,12 +64,12 @@ def confirm_aggregate_overwrite(
         file_list += f"\n... and {len(existing_paths) - 8} more files"
 
     msg = (
-        f"The following {len(existing_paths)} output file(s) already exist "
-        f"and will be overwritten:\n\n{file_list}\n\nDo you want to proceed?"
+        f"{len(existing_paths)} file(s) in your output folder already exist and "
+        f"will be replaced:\n\n{file_list}\n\nReplace them?"
     )
     result = QMessageBox.question(
         parent,
-        "Confirm Overwrite",
+        "Replace existing files?",
         msg,
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         QMessageBox.StandardButton.No,
@@ -124,9 +125,15 @@ class FileTableWidget(QWidget):
 
     files_changed = Signal()
 
-    def __init__(self, model: WorkflowFilesModel, parent=None) -> None:
+    def __init__(
+        self,
+        model: WorkflowFilesModel,
+        parent=None,
+        exclude_dirs_provider: Callable[[], list[Path]] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.model = model
+        self._exclude_dirs_provider = exclude_dirs_provider
         self.setAcceptDrops(True)
 
         self.model.rowsInserted.connect(lambda *_: self.files_changed.emit())
@@ -154,11 +161,11 @@ class FileTableWidget(QWidget):
         layout.addWidget(self.table)
 
         btn_row = QHBoxLayout()
-        self.add_btn = QPushButton("Add Files...")
-        self.add_btn.clicked.connect(self._add_files_dialog)
+        self.add_btn = QPushButton("Add Files…")
+        self.add_btn.clicked.connect(self.add_files_dialog)
 
-        self.add_folder_btn = QPushButton("Add Folder...")
-        self.add_folder_btn.clicked.connect(self._add_folder_dialog)
+        self.add_folder_btn = QPushButton("Add Folder…")
+        self.add_folder_btn.clicked.connect(self.add_folder_dialog)
 
         self.remove_btn = QPushButton("Remove Selected")
         self.remove_btn.clicked.connect(self._remove_selected)
@@ -173,30 +180,31 @@ class FileTableWidget(QWidget):
         btn_row.addStretch(1)
         layout.addLayout(btn_row)
 
-    def _add_files_dialog(self) -> None:
+    def add_files_dialog(self) -> None:
         filter_str = (
-            "Supported Citations (*.ris *.nbib *.medline *.pubmed *.txt);;"
+            "Citation files (*.ris *.nbib *.medline *.pubmed *.txt);;"
             "RIS Files (*.ris);;NBIB Files (*.nbib *.medline *.pubmed);;"
             "Text Files (*.txt);;All Files (*)"
         )
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Citation Files",
+            "Choose your citation files",
             str(Path.home()),
             filter_str,
         )
         if paths:
             self.model.add_paths([Path(p).expanduser() for p in paths])
 
-    def _add_folder_dialog(self) -> None:
+    def add_folder_dialog(self) -> None:
         folder = QFileDialog.getExistingDirectory(
-            self, "Select Folder", str(Path.home())
+            self, "Choose a folder", str(Path.home())
         )
         if folder:
             self._scan_folder_background(Path(folder).expanduser())
 
     def _scan_folder_background(self, folder: Path) -> None:
-        worker = DirectoryScanWorker(folder)
+        exclude = self._exclude_dirs_provider() if self._exclude_dirs_provider else []
+        worker = DirectoryScanWorker(folder, exclude)
         worker.signals.finished.connect(self._on_scan_finished)
         self.model.submit(worker)
 
@@ -206,8 +214,8 @@ class FileTableWidget(QWidget):
         else:
             QMessageBox.information(
                 self,
-                "No Matching Files",
-                f"No supported citation files found recursively in:\n{folder}",
+                "No citation files found",
+                f"I couldn't find any .ris, .nbib or .txt files in:\n{folder}",
             )
 
     def _remove_selected(self) -> None:
@@ -233,11 +241,12 @@ class FileTableWidget(QWidget):
 class ResultsWidget(QGroupBox):
     """Results display card with buttons to open outputs and reports."""
 
-    def __init__(self, title: str = "Workflow Results", parent=None) -> None:
+    def __init__(self, title: str = "Your results", parent=None) -> None:
         super().__init__(title, parent)
         self._output_dir: Path | None = None
         self._final_file: Path | None = None
         self._report_file: Path | None = None
+        self._excel_file: Path | None = None
         self._fade_anim: QPropertyAnimation | None = None
 
         layout = QVBoxLayout(self)
@@ -248,13 +257,16 @@ class ResultsWidget(QGroupBox):
         self.open_folder_btn = QPushButton("Open Output Folder")
         self.open_folder_btn.clicked.connect(self._open_folder)
 
-        self.open_file_btn = QPushButton("Open Final File")
+        self.open_excel_btn = QPushButton("Open Excel Table")
+        self.open_excel_btn.clicked.connect(self._open_excel)
+        self.open_file_btn = QPushButton("Open RIS File")
         self.open_file_btn.clicked.connect(self._open_file)
 
         self.open_report_btn = QPushButton("View Report")
         self.open_report_btn.clicked.connect(self._open_report)
 
         btn_row.addWidget(self.open_folder_btn)
+        btn_row.addWidget(self.open_excel_btn)
         btn_row.addWidget(self.open_file_btn)
         btn_row.addWidget(self.open_report_btn)
         btn_row.addStretch(1)
@@ -269,8 +281,10 @@ class ResultsWidget(QGroupBox):
         final_file: Path | None = None,
         report_file: Path | None = None,
         output_files: list[Path] | None = None,
+        excel_file: Path | None = None,
     ) -> None:
         self._output_dir = output_dir
+        self._excel_file = excel_file if excel_file and excel_file.exists() else None
         self._final_file = final_file if final_file and final_file.exists() else None
         self._report_file = (
             report_file if report_file and report_file.exists() else None
@@ -279,17 +293,17 @@ class ResultsWidget(QGroupBox):
         while self.summary_form.rowCount() > 0:
             self.summary_form.removeRow(0)
 
-        for key, val in stats.items():
-            readable = key.replace("_", " ").title()
+        for label, val in stats.items():
             val_str = f"{val:,}" if isinstance(val, int) else str(val)
-            self.summary_form.addRow(QLabel(f"{readable}:"), QLabel(val_str))
+            self.summary_form.addRow(QLabel(f"{label}:"), QLabel(val_str))
 
         if output_files:
             names = ", ".join(f.name for f in output_files[:4])
             if len(output_files) > 4:
                 names += f" and {len(output_files) - 4} more"
-            self.summary_form.addRow(QLabel("Created Files:"), QLabel(names))
+            self.summary_form.addRow(QLabel("Files created:"), QLabel(names))
 
+        self.open_excel_btn.setVisible(self._excel_file is not None)
         self.open_file_btn.setVisible(self._final_file is not None)
         self.open_report_btn.setVisible(self._report_file is not None)
         self.setVisible(True)
@@ -301,6 +315,10 @@ class ResultsWidget(QGroupBox):
     def _open_folder(self) -> None:
         if self._output_dir and self._output_dir.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._output_dir)))
+
+    def _open_excel(self) -> None:
+        if self._excel_file and self._excel_file.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._excel_file)))
 
     def _open_file(self) -> None:
         if self._final_file and self._final_file.exists():

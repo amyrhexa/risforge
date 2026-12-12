@@ -113,3 +113,61 @@ class TestCleanRisFile:
         path.write_bytes(b"\xff\xfe\x00\x01")
         with pytest.raises(RisParsingError):
             parse_ris_records(path)
+
+
+class TestRegressions:
+    def test_author_variants_are_not_listed_twice(self, sample_ris_path, tmp_path):
+        records, _ = clean_ris_file(sample_ris_path, tmp_path / "c.ris")
+        smith = next(r for r in records if "Tractography" in r["title"])
+        assert smith["authors"] == ["Smith, John A."]  # fuller form kept
+
+    def test_keywords_merge_case_insensitively(self) -> None:
+        a = {"title": "P", "keywords": ["MRI", "Brain"], "unknown_tag": {}}
+        b = {"title": "P", "keywords": ["mri"], "unknown_tag": {}}
+        assert merge_cluster([a, b])["keywords"] == ["MRI", "Brain"]
+
+    def test_longer_abstract_replaces_truncated_one(self) -> None:
+        a = {"title": "P", "abstract": "Short.", "unknown_tag": {}, "doi": "x"}
+        b = {"title": "P", "abstract": "A much longer abstract.", "unknown_tag": {}}
+        assert merge_cluster([a, b])["abstract"] == "A much longer abstract."
+
+    def test_same_title_and_author_but_distant_years_are_kept(self, tmp_path) -> None:
+        src = tmp_path / "in.ris"
+        src.write_text(
+            "TY  - JOUR\nAU  - Doe, J.\nTI  - Editorial\nPY  - 2010\nER  -\n\n"
+            "TY  - JOUR\nAU  - Doe, J.\nTI  - Editorial\nPY  - 2020\nER  -\n\n"
+            "TY  - JOUR\nAU  - Doe, J.\nTI  - Editorial\nPY  - 2021\nER  -\n",
+            encoding="utf-8",
+        )
+        records, _ = clean_ris_file(src, tmp_path / "out.ris")
+        assert len(records) == 2  # 2020 and 2021 are treated as the same paper
+
+    def test_first_author_without_comma(self) -> None:
+        assert extract_first_author(["John A. Smith"]) == "smith ja"
+        assert extract_first_author(["Smith AB"]) == "smith ab"
+
+    def test_doi_trailing_bracket_only_stripped_when_unbalanced(self) -> None:
+        assert normalize_doi("(10.1016/j.foo.2021)") == "(10.1016/j.foo.2021)"
+        assert normalize_doi("10.1016/j.foo.2021)") == "10.1016/j.foo.2021"
+        assert normalize_doi("10.1002/(sici)1234") == "10.1002/(sici)1234"
+
+    def test_hyphenated_titles_match_spaced_titles(self) -> None:
+        assert normalize_title("Deep-Learning for MRI") == normalize_title(
+            "Deep learning for MRI"
+        )
+
+    def test_written_ris_has_no_blank_fields(self, tmp_path) -> None:
+        from risforge.cleaning import write_ris_records
+
+        out = tmp_path / "o.ris"
+        write_ris_records(
+            [{"type_of_reference": "JOUR", "title": "T", "volume": ""}], out
+        )
+        assert "VL" not in out.read_text(encoding="utf-8")
+
+
+def test_split_author_trailing_initials_with_dots() -> None:
+    from risforge.cleaning import split_author
+
+    assert split_author("Smith J.A.") == ("Smith", "JA")
+    assert split_author("Smith, John A.") == ("Smith", "JA")

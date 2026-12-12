@@ -18,7 +18,8 @@ import requests_cache
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from risforge.cleaning import parse_ris_records, write_ris_records
+from risforge._version import __version__
+from risforge.cleaning import normalize_title, parse_ris_records, write_ris_records
 from risforge.io_utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -142,7 +143,7 @@ class RisEnricher:
         self.failed_records: list[dict[str, Any]] = []
         self.session = session or build_cached_session(cache_name)
         self.session.headers.update(
-            {"User-Agent": f"risforge/2.0 (mailto:{self.email})"}
+            {"User-Agent": f"risforge/{__version__} (mailto:{self.email})"}
         )
 
     def extract_doi(self, record: dict[str, Any]) -> str | None:
@@ -167,7 +168,9 @@ class RisEnricher:
         """Calculate fuzzy string similarity for title comparisons."""
         if not source_text or not target_text:
             return 0.0
-        return SequenceMatcher(None, source_text.lower(), target_text.lower()).ratio()
+        return SequenceMatcher(
+            None, normalize_title(source_text), normalize_title(target_text)
+        ).ratio()
 
     def resolve_doi_by_title(self, record: dict[str, Any]) -> str | None:
         """Resolve a DOI via Crossref title search with secondary validation."""
@@ -437,11 +440,7 @@ class RisEnricher:
 
         logger.info("Loading %s...", in_path)
 
-        try:
-            records, parse_errors = parse_ris_records(in_path)
-        except (OSError, TypeError, ValueError) as error:
-            logger.error("Failed to parse RIS file: %s", error)
-            return self.stats
+        records, parse_errors = parse_ris_records(in_path)
 
         if parse_errors:
             logger.warning(
@@ -473,11 +472,10 @@ class RisEnricher:
                 break
 
         if _is_cancelled(cancel_event):
-            logger.warning(
-                "Enrichment stopped early; output contains %d of %d records.",
-                len(enriched_records),
-                total,
-            )
+            # Never write a half-enriched file that looks like a finished one.
+            logger.warning("Enrichment cancelled; no output written for %s.", in_path)
+            self.stats["cancelled"] = True
+            return self.stats
 
         write_ris_records(enriched_records, out_path)
 

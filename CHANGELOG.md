@@ -7,6 +7,40 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- **Excel export**: new "Export to Excel" action and `risforge.excel_export`. Creates a clean, colour-grouped `.xlsx` table with Article ID (from 1), Title, First Author, Year, Journal, All Authors, Type, Volume, Issue, Pages, DOI, Link, Keywords and Abstract. Frozen header, filters, banded rows, clickable DOI/links.
+- `WorkflowConfig.export_excel`, `WorkflowResult.excel_files`, `records_exported`, `cancelled`.
+- File and Help menus (add files/folder, open output folder, quick guide, about).
+- Dependency: `openpyxl>=3.1`.
+
+### Changed
+
+- Friendlier wording throughout the app (steps, buttons, messages, dialogs, results).
+- One overall progress scale (never jumps backwards between stages).
+- Version now lives in `risforge/_version.py`.
+
+### Fixed
+
+- Duplicate records no longer list one author twice ("Smith, J.A." vs "Smith, John A."); the fuller form is kept. Keywords merge case-insensitively; a clearly longer abstract replaces a truncated one.
+- Title + author deduplication no longer merges papers more than one year apart.
+- Hyphenated titles ("Deep-Learning") now match their spaced form; first-author detection understands "First Last" and "Last AB".
+- NBIB conversion: unmapped tags (`SO`, `STAT`, raw `DA`...) are kept as readable notes instead of malformed RIS lines; empty fields no longer write blank RIS lines.
+- Plain-text author lists keep the "Surname, Given" form.
+- DOI normalisation strips only unbalanced trailing brackets.
+- Folder scans now skip the output folder (and the GUI passes it).
+- Cancelling enrichment no longer leaves a half-enriched `.enriched.ris` that looks finished.
+- Unreadable input in enrichment now raises instead of silently producing nothing; if every selected file is unreadable, the run fails with a clear message instead of "succeeding" with an empty merge.
+- The window reports files that could not be processed instead of "completed successfully".
+- User-Agent reports the real package version; title matching ignores punctuation and case.
+- Tests no longer read or write real user settings; removed test-only logic from `MainWindow`.
+
+### Removed
+
+- Unused legacy `PipelineResult`.
+
 ## [1.0.0] - 2026-09-14
 
 ### Added
@@ -101,7 +135,7 @@ below traces back to a real, tool- or hand-verified finding
 - Reformatted `cleaning.py`, `cli.py`, `enrichment.py`, `merging.py`, and
   several GUI widget files to a consistent 100-character line width (the
   codebase's established but previously unenforced convention); no line's
-  *content* changed, only wrapping
+  _content_ changed, only wrapping
 - `risforge_gui/models.py`: kept `QModelIndex()` as a Qt-idiomatic default
   argument (this is the standard pattern from Qt's own Model/View
   documentation, not the mutable-default-argument bug a generic linter
@@ -125,10 +159,10 @@ below traces back to a real, tool- or hand-verified finding
   `KeyError` (e.g. `KeyError: 'language'`) and abort the entire run when a
   RIS file contained a stray blank or otherwise non-tag-pattern line
   positioned early in a record Root cause: a bug in `rispy` 0.10.0, where
-  its parser tracks "the last tag seen" as state that persists *across
-  record boundaries* within a single `rispy.load()` call — a malformed line
+  its parser tracks "the last tag seen" as state that persists _across
+  record boundaries_ within a single `rispy.load()` call — a malformed line
   at the start of one record could make it try to extend a field from the
-  *previous* record onto the new (and therefore missing that key) record
+  _previous_ record onto the new (and therefore missing that key) record
   Reproduces identically on every OS; it was not actually Windows-specific,
   though it was first reported there `enrich_file()` now parses via
   `risforge.cleaning.parse_ris_records()` (already immune, since each
@@ -159,7 +193,7 @@ below traces back to a real, tool- or hand-verified finding
 
 - **Desktop GUI** (`risforge_gui`) — an optional PySide6 application for the
   full merge/clean/enrich workflow, installed via `pip install
-  "risforge[gui]"` and launched with `risforge-gui` It's a thin interface
+"risforge[gui]"` and launched with `risforge-gui` It's a thin interface
   layer: every operation calls the same public `risforge` API the CLI uses
   (`risforge()`, `merge_ris_files()`, `clean_ris_file()`, `RisEnricher`) —
   no cleaning, merging, deduplication, or enrichment logic is duplicated in
@@ -241,7 +275,7 @@ below traces back to a real, tool- or hand-verified finding
   including the keyword-argument call shape documented in the 0.1.0
   README It's implemented as a thin wrapper around `risforge()`
   rather than a bare `run_pipeline = risforge` alias, specifically
-  *because* `risforge()` renamed its own first parameter to
+  _because_ `risforge()` renamed its own first parameter to
   `input_paths` (plural) to reflect that it now accepts multiple
   files — a bare alias would have silently broken any caller using
   `run_pipeline(input_path=...)` as a keyword argument
